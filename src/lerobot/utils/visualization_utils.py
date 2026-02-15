@@ -14,13 +14,19 @@
 
 import numbers
 import os
+from pathlib import Path
 
 import numpy as np
 import rerun as rr
+from rerun.urdf import UrdfTree
 
 from lerobot.processor import RobotAction, RobotObservation
 
 from .constants import ACTION, ACTION_PREFIX, OBS_PREFIX, OBS_STR
+
+
+URDF_PATH = Path(__file__).parent / "../../../../SO-ARM100/Simulation/SO101/so101_new_calib.urdf"
+URDF_TREE = UrdfTree.from_file_path(URDF_PATH)
 
 
 def init_rerun(
@@ -42,6 +48,7 @@ def init_rerun(
         rr.connect_grpc(url=f"rerun+http://{ip}:{port}/proxy")
     else:
         rr.spawn(memory_limit=memory_limit)
+    rr.log_file_from_path(URDF_PATH)
 
 
 def _is_scalar(x):
@@ -78,9 +85,27 @@ def log_rerun_data(
             if v is None:
                 continue
             key = k if str(k).startswith(OBS_PREFIX) else f"{OBS_STR}.{k}"
+            
+            # "observation.shoulder_pan.pos" -> "shoulder_pan"
+            joint_name = k.replace(f"{OBS_STR}.", "").replace(".pos", "")
 
             if _is_scalar(v):
                 rr.log(key, rr.Scalars(float(v)))
+
+                joint = URDF_TREE.get_joint_by_name(joint_name)
+                if joint is None:
+                    print(f"Warning: No joint found in URDF for {joint_name}")
+                    continue
+                angle_rad = np.deg2rad(v)
+                rr.log("transforms", joint.compute_transform(angle_rad))
+
+                link = URDF_TREE.get_joint_child(joint)
+                if link.name == "moving_jaw_so101_v1_link":
+                    for visual_path in URDF_TREE.get_visual_geometry_paths(link):
+                        normalized_angle = (angle_rad - joint.limit_lower) / (joint.limit_upper - joint.limit_lower)
+                        rgba = [1.0 - normalized_angle, normalized_angle, 0, 0.5]
+                        rr.log(visual_path, rr.Asset3D.from_fields(albedo_factor=rgba))
+
             elif isinstance(v, np.ndarray):
                 arr = v
                 # Convert CHW -> HWC when needed
